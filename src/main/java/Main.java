@@ -6,10 +6,15 @@ import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
+import com.openai.models.chat.completions.ChatCompletionMessageParam;
+import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
 import com.openai.models.chat.completions.ChatCompletionTool;
+import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 public class Main {
@@ -38,49 +43,75 @@ public class Main {
                 .baseUrl(baseUrl)
                 .build();
 
-        ChatCompletion response = client.chat().completions().create(
-                ChatCompletionCreateParams.builder()
-                        .model("anthropic/claude-haiku-4.5")
-                        .addUserMessage(prompt)
-                        .addTool(ChatCompletionTool.builder()
-                                .type(JsonValue.from("function"))
-                                .function(FunctionDefinition.builder()
-                                        .name("Read")
-                                        .description("Read and return the contents of a file")
-                                        .parameters(FunctionParameters.builder()
-                                                .putAdditionalProperty("type", JsonValue.from("object"))
-                                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
-                                                        "file_path", Map.of(
-                                                                "type", "string",
-                                                                "description", "The path to the file to read"
-                                                        )
-                                                )))
-                                                .putAdditionalProperty("required", JsonValue.from(java.util.List.of("file_path")))
-                                                .build())
-                                        .build())
-                                .build())
+        List<ChatCompletionMessageParam> messages = new ArrayList<>();
+        messages.add(ChatCompletionMessageParam.ofUser(
+                ChatCompletionUserMessageParam.builder()
+                        .content(prompt)
                         .build()
-        );
+        ));
 
-        if (response.choices().isEmpty()) {
-            throw new RuntimeException("no choices in response");
-        }
+        while (true) {
+            ChatCompletion response = client.chat().completions().create(
+                    ChatCompletionCreateParams.builder()
+                            .model("anthropic/claude-haiku-4.5")
+                            .messages(messages)
+                            .addTool(buildReadToolDefinition())
+                            .build()
+            );
 
-        var message = response.choices().get(0).message();
-        if (message.toolCalls().isPresent() && !message.toolCalls().get().isEmpty()) {
-            var toolCall = message.toolCalls().get().get(0);
-            var function = toolCall.function();
-            var functionName = function.name();
-            var argumentsJson = function.arguments();
+            if (response.choices().isEmpty()) {
+                throw new RuntimeException("no choices in response");
+            }
 
-            if ("Read".equals(functionName)) {
-                String filePath = extractFilePathFromArguments(argumentsJson);
-                System.out.print(readFileContents(filePath));
+            var choice = response.choices().get(0);
+            var message = choice.message();
+            messages.add(ChatCompletionMessageParam.ofAssistant(message.toParam()));
+
+            var toolCalls = message.toolCalls().orElse(List.of());
+            if (toolCalls.isEmpty()) {
+                System.out.print(message.content().orElse(""));
                 return;
             }
+
+            for (var toolCall : toolCalls) {
+                String toolResult = executeToolCall(toolCall.function().name(), toolCall.function().arguments());
+                messages.add(ChatCompletionMessageParam.ofTool(
+                        ChatCompletionToolMessageParam.builder()
+                                .toolCallId(toolCall.id())
+                                .content(toolResult)
+                                .build()
+                ));
+            }
+        }
+    }
+
+    private static ChatCompletionTool buildReadToolDefinition() {
+        return ChatCompletionTool.builder()
+                .type(JsonValue.from("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Read")
+                        .description("Read and return the contents of a file")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
+                                        "file_path", Map.of(
+                                                "type", "string",
+                                                "description", "The path to the file to read"
+                                        )
+                                )))
+                                .putAdditionalProperty("required", JsonValue.from(List.of("file_path")))
+                                .build())
+                        .build())
+                .build();
+    }
+
+    private static String executeToolCall(String functionName, String argumentsJson) {
+        if (!"Read".equals(functionName)) {
+            throw new RuntimeException("unsupported tool: " + functionName);
         }
 
-        System.out.print(message.content().orElse(""));
+        String filePath = extractFilePathFromArguments(argumentsJson);
+        return readFileContents(filePath);
     }
 
     private static String extractFilePathFromArguments(String argumentsJson) {
