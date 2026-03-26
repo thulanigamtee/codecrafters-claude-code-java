@@ -1,14 +1,20 @@
 import com.openai.client.OpenAIClient;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.core.JsonValue;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionTool;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 public class Main {
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     public static void main(String[] args) {
         if (args.length < 2 || !"-p".equals(args[0])) {
             System.err.println("Usage: program -p <prompt>");
@@ -60,10 +66,42 @@ public class Main {
             throw new RuntimeException("no choices in response");
         }
 
-        // You can use print statements as follows for debugging, they'll be visible when running tests.
-        System.err.println("Logs from your program will appear here!");
+        var message = response.choices().get(0).message();
+        if (message.toolCalls().isPresent() && !message.toolCalls().get().isEmpty()) {
+            var toolCall = message.toolCalls().get().get(0);
+            var function = toolCall.function();
+            var functionName = function.name();
+            var argumentsJson = function.arguments();
 
-        // TODO: Uncomment the line below to pass the first stage
-        System.out.print(response.choices().get(0).message().content().orElse(""));
+            if ("Read".equals(functionName)) {
+                String filePath = extractFilePathFromArguments(argumentsJson);
+                System.out.print(readFileContents(filePath));
+                return;
+            }
+        }
+
+        System.out.print(message.content().orElse(""));
+    }
+
+    private static String extractFilePathFromArguments(String argumentsJson) {
+        try {
+            var node = OBJECT_MAPPER.readTree(argumentsJson);
+            var filePathNode = node.get("file_path");
+            if (filePathNode == null || filePathNode.isNull()) {
+                throw new RuntimeException("tool arguments missing file_path");
+            }
+
+            return filePathNode.asText();
+        } catch (Exception e) {
+            throw new RuntimeException("invalid tool arguments JSON", e);
+        }
+    }
+
+    private static String readFileContents(String filePath) {
+        try {
+            return Files.readString(Path.of(filePath));
+        } catch (IOException e) {
+            throw new RuntimeException("failed to read file: " + filePath, e);
+        }
     }
 }
