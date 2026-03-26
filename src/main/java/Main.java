@@ -56,6 +56,7 @@ public class Main {
                             .model("anthropic/claude-haiku-4.5")
                             .messages(messages)
                             .addTool(buildReadToolDefinition())
+                            .addTool(buildWriteToolDefinition())
                             .build()
             );
 
@@ -105,27 +106,66 @@ public class Main {
                 .build();
     }
 
+    private static ChatCompletionTool buildWriteToolDefinition() {
+        return ChatCompletionTool.builder()
+                .type(JsonValue.from("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Write")
+                        .description("Write content to a file")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
+                                        "file_path", Map.of(
+                                                "type", "string",
+                                                "description", "The path of the file to write to"
+                                        ),
+                                        "content", Map.of(
+                                                "type", "string",
+                                                "description", "The content to write to the file"
+                                        )
+                                )))
+                                .putAdditionalProperty("required", JsonValue.from(List.of("file_path", "content")))
+                                .build())
+                        .build())
+                .build();
+    }
+
     private static String executeToolCall(String functionName, String argumentsJson) {
-        if (!"Read".equals(functionName)) {
-            throw new RuntimeException("unsupported tool: " + functionName);
+        if ("Read".equals(functionName)) {
+            String filePath = extractFilePathFromArguments(argumentsJson);
+            return readFileContents(filePath);
         }
 
-        String filePath = extractFilePathFromArguments(argumentsJson);
-        return readFileContents(filePath);
+        if ("Write".equals(functionName)) {
+            var parsedArguments = parseToolArguments(argumentsJson);
+            String filePath = requiredTextField(parsedArguments, "file_path");
+            String content = requiredTextField(parsedArguments, "content");
+            writeFileContents(filePath, content);
+            return "Write successful";
+        }
+
+        throw new RuntimeException("unsupported tool: " + functionName);
     }
 
     private static String extractFilePathFromArguments(String argumentsJson) {
-        try {
-            var node = OBJECT_MAPPER.readTree(argumentsJson);
-            var filePathNode = node.get("file_path");
-            if (filePathNode == null || filePathNode.isNull()) {
-                throw new RuntimeException("tool arguments missing file_path");
-            }
+        var node = parseToolArguments(argumentsJson);
+        return requiredTextField(node, "file_path");
+    }
 
-            return filePathNode.asText();
+    private static com.fasterxml.jackson.databind.JsonNode parseToolArguments(String argumentsJson) {
+        try {
+            return OBJECT_MAPPER.readTree(argumentsJson);
         } catch (Exception e) {
             throw new RuntimeException("invalid tool arguments JSON", e);
         }
+    }
+
+    private static String requiredTextField(com.fasterxml.jackson.databind.JsonNode node, String fieldName) {
+        var value = node.get(fieldName);
+        if (value == null || value.isNull()) {
+            throw new RuntimeException("tool arguments missing " + fieldName);
+        }
+        return value.asText();
     }
 
     private static String readFileContents(String filePath) {
@@ -133,6 +173,19 @@ public class Main {
             return Files.readString(Path.of(filePath));
         } catch (IOException e) {
             throw new RuntimeException("failed to read file: " + filePath, e);
+        }
+    }
+
+    private static void writeFileContents(String filePath, String content) {
+        try {
+            Path path = Path.of(filePath);
+            Path parent = path.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.writeString(path, content);
+        } catch (IOException e) {
+            throw new RuntimeException("failed to write file: " + filePath, e);
         }
     }
 }
