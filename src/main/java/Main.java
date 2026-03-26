@@ -11,6 +11,7 @@ import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
 import com.openai.models.chat.completions.ChatCompletionTool;
 import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -57,6 +58,7 @@ public class Main {
                             .messages(messages)
                             .addTool(buildReadToolDefinition())
                             .addTool(buildWriteToolDefinition())
+                            .addTool(buildBashToolDefinition())
                             .build()
             );
 
@@ -130,6 +132,26 @@ public class Main {
                 .build();
     }
 
+    private static ChatCompletionTool buildBashToolDefinition() {
+        return ChatCompletionTool.builder()
+                .type(JsonValue.from("function"))
+                .function(FunctionDefinition.builder()
+                        .name("Bash")
+                        .description("Execute a shell command")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
+                                        "command", Map.of(
+                                                "type", "string",
+                                                "description", "The command to execute"
+                                        )
+                                )))
+                                .putAdditionalProperty("required", JsonValue.from(List.of("command")))
+                                .build())
+                        .build())
+                .build();
+    }
+
     private static String executeToolCall(String functionName, String argumentsJson) {
         if ("Read".equals(functionName)) {
             String filePath = extractFilePathFromArguments(argumentsJson);
@@ -142,6 +164,12 @@ public class Main {
             String content = requiredTextField(parsedArguments, "content");
             writeFileContents(filePath, content);
             return "Write successful";
+        }
+
+        if ("Bash".equals(functionName)) {
+            var parsedArguments = parseToolArguments(argumentsJson);
+            String command = requiredTextField(parsedArguments, "command");
+            return executeBashCommand(command);
         }
 
         throw new RuntimeException("unsupported tool: " + functionName);
@@ -187,5 +215,32 @@ public class Main {
         } catch (IOException e) {
             throw new RuntimeException("failed to write file: " + filePath, e);
         }
+    }
+
+    private static String executeBashCommand(String command) {
+        ProcessBuilder processBuilder = new ProcessBuilder("bash", "-lc", command);
+        processBuilder.redirectErrorStream(false);
+        try {
+            Process process = processBuilder.start();
+            String stdout = readAll(process.getInputStream());
+            String stderr = readAll(process.getErrorStream());
+            int exitCode = process.waitFor();
+
+            String combined = stdout + stderr;
+            if (exitCode == 0) {
+                return combined;
+            }
+
+            if (combined.isEmpty()) {
+                return "Command failed with exit code " + exitCode;
+            }
+            return "Command failed with exit code " + exitCode + "\n" + combined;
+        } catch (Exception e) {
+            return "Error executing command: " + e.getMessage();
+        }
+    }
+
+    private static String readAll(InputStream inputStream) throws IOException {
+        return new String(inputStream.readAllBytes());
     }
 }
